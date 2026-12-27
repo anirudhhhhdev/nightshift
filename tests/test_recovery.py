@@ -109,7 +109,9 @@ def test_sigterm_stops_cleanly_and_the_next_worker_goes_on(world):
     assert not world.store.all("SELECT * FROM recovery_log")
 
 
-def test_pause_interrupts_the_agent_and_resume_continues(world):
+@pytest.mark.parametrize("lag", [0, 0.7])
+def test_pause_interrupts_the_agent_and_resume_continues(world, lag):
+    world.flags(lag=lag)
     task = world.store.add_task(world.project(), "Add", "SCENARIO=ok WORK=3")
     w = world.worker()
     world.until(lambda: (w.turn(), world.store.task(task)["progress"] > 5)[1])

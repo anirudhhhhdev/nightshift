@@ -69,6 +69,7 @@ def create_app(config, store, watch=True):
     github, hosts = GitHub(config, store), Hosts(config)
     secure = config.public_url.startswith("https://")
     host_cache = {}
+    store.set("public_url", config.public_url)
 
     if watch:  # the web process watches the worker, so that a dead worker is reported by something that is alive
         def patrol():

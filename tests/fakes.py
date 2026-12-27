@@ -22,7 +22,7 @@ app = FastAPI()
 ids = itertools.count(1)
 sessions, files, prs, ci_plan, calls = {}, {}, {}, {}, []
 lock = threading.RLock()
-flags = {"mergeable": True, "delay_create": 0, "delay_merge": 0, "delay_pr": 0, "private": False, "fail_next": 0}
+flags = {"mergeable": True, "delay_create": 0, "delay_merge": 0, "delay_pr": 0, "private": False, "fail_next": 0, "lag": 0}
 
 
 def stamp():
@@ -55,6 +55,7 @@ class Agent(threading.Thread):
             if self.s["interrupted"]:
                 raise InterruptedError
             time.sleep(0.02)
+        time.sleep(flags["lag"])  # the real service also needs a moment to pick up an answer
         self.s["status"] = "running"
         return self.s["results"][e["id"]]
 

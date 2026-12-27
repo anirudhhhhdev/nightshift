@@ -163,8 +163,7 @@ class Worker:
         if cp.get("session_id") and task["stage"] == "AGENT":
             view = self.engine.look(cp["session_id"])
             self.store.record_usage(task, cp["session_id"], view["usage"])
-            if view["status"] == "running":
-                self.engine.interrupt(cp["session_id"])
+            self._halt(cp["session_id"], view)
         if task["control"] == "stop":
             self.store.release(task, control=None, status="FAILED", error="Stopped by the owner")
         else:
@@ -172,6 +171,12 @@ class Worker:
                 cp = {**cp, "say": cp.get("say") or {"text": "You were paused. Continue the task from where you stopped."}}
             self.store.release(task, control=None, status="PAUSED", checkpoint=cp)
         self.store.log(task["id"], "Stopped by the owner" if task["status"] == "FAILED" else "Paused")
+
+    def _halt(self, sid, view):
+        """Interrupt the agent if it is working, or is about to. Just after an answer it still reads as idle for a moment."""
+        about_to = view["stop"] in (None, "requires_action") and not view["calls"] and not view["asks"]
+        if view["status"] == "running" or about_to:
+            self.engine.interrupt(sid)
 
     # endings
     def retry(self, task, error):
@@ -254,8 +259,7 @@ class Worker:
         if view["calls"] or view["asks"]:
             return self._answer(task, sid, view)
         if view["usage"]["active_seconds"] > task["max_minutes"] * 60:
-            if view["status"] == "running":
-                self.engine.interrupt(sid)
+            self._halt(sid, view)
             raise Permanent(f"The agent worked for longer than the limit of {task['max_minutes']} minutes")
         stop = view["stop"]
         if stop in (None, "requires_action"):

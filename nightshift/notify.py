@@ -35,10 +35,11 @@ def flush(store):
         """UPDATE notifications SET attempts=attempts+1 WHERE id IN (SELECT id FROM notifications
            WHERE sent_at IS NULL AND attempts<5 AND created_at > now()-interval '1 day' ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 20) RETURNING *"""
     )
+    link = store.get("public_url") or config.public_url  # the worker has no address of its own
     for n in rows:
         try:
             for channel in targets:
-                _send(config, channel, f"Nightshift: {n['kind'].replace('_', ' ')}", f"{n['message']}\n{config.public_url}")
+                _send(config, channel, f"Nightshift: {n['kind'].replace('_', ' ')}", f"{n['message']}\n{link}")
             store.run("UPDATE notifications SET sent_at=now() WHERE id=%s", n["id"])
         except httpx.HTTPError as e:  # never log the URL: a webhook address is itself a secret
             log.warning("notification %s not sent: %s", n["id"], type(e).__name__)

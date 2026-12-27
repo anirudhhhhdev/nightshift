@@ -1,0 +1,26 @@
+# The free trial: one free web service that runs the dashboard and the worker together, and a free database. It costs $0 on Render.
+# It is not always on. Render stops the service after 15 minutes without visitors, and deletes the database about 30 days after it is made.
+services:
+  - type: web
+    name: nightshift
+    runtime: docker
+    region: oregon
+    plan: free
+    autoDeployTrigger: checksPass
+    dockerCommand: python -m nightshift all
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase: { name: nightshift-db, property: connectionString }
+      - key: APP_SECRET
+        generateValue: true
+      - key: SETUP_TOKEN
+        generateValue: true
+      - key: ANTHROPIC_API_KEY
+        sync: false
+
+databases:
+  - name: nightshift-db
+    plan: free
+    region: oregon
+    ipAllowList: [] # reachable only from inside Render

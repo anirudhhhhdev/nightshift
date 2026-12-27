@@ -20,4 +20,4 @@ Set the hosting and notification values on both services. The default model need
 
 ## Trying it free
 
-One free web service can run everything (`python -m nightshift all`) with a free database. It is a trial, not the real thing: Render puts the service to sleep after 15 minutes without visitors, and deletes a free database about 30 days after it was made. A running agent keeps working during the sleep, but nothing is pushed until someone opens the page.
+One free web service can run everything with a free database. Create the Blueprint with the path `render.free.yaml`. It is a trial, not the real thing: Render puts the service to sleep after 15 minutes without visitors, and deletes a free database about 30 days after it was made. A running agent keeps working during the sleep, but nothing is pushed until someone opens the page.

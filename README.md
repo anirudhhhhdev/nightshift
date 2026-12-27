@@ -2,7 +2,7 @@
 
 An autonomous software developer that lives in the cloud. You give it a task for one of your GitHub repositories. It reads the code, makes the change, runs the tests, opens a pull request, fixes failing checks, asks you before anything risky, merges, and checks that production still works. Your computer can be off the whole time.
 
-**Status: built and tested against simulated Claude and GitHub APIs. Not yet deployed, and never yet run with a real Claude key.** See [what is proven](#what-is-proven).
+**Status: a free trial is live at <https://nightshift-vqtt.onrender.com>. The tests use simulated Claude and GitHub APIs. It has never yet run a task with real Claude.** See [what is proven](#what-is-proven).
 
 ## How it works
 
@@ -51,6 +51,7 @@ Host prices were read from Render on 2026-12-26. A claude.ai subscription does n
 | Whole tasks, approvals, CI fixes, budgets and retries work | automated tests, with **simulated** Claude and GitHub APIs |
 | A worker killed at the worst moment never starts a second session, pull request or merge | tests that kill real worker processes |
 | The container recovers from a kill inside 512 MB of memory | [saved rehearsal output](docs/results/rehearsal-2026-12-27.txt), simulated APIs |
+| The site and worker run on Render | live checks on 2026-12-27: worker online, pages closed to strangers |
 | Claude does good work on real tasks | **not tested yet** |
 | It runs with your computer off | **not tested yet**, see [the test plan](docs/INDEPENDENCE_TEST.md) |
 

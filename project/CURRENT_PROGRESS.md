@@ -1,2 +1,2 @@
 # Current progress (2026-12-27)
-All ten components are written. Tests, browser check and container rehearsal pass. Next is the repository, then deployment.
+Code, tests, CI and the free trial deployment are done. Next: Claude key, owner account, GitHub connection, first real task.

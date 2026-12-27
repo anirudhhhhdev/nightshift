@@ -1,6 +1,6 @@
 # Independence test
 
-**Result: not run yet.** It needs the deployed system and a real Claude key.
+**Result: not run yet.** The system is deployed as a free trial. The test still needs a real Claude key and the GitHub connection. The free service sleeps without visitors, so step 7 can only fully pass on the paid worker.
 
 A rehearsal on one machine with simulated APIs passed on 2026-12-27 ([output](results/rehearsal-2026-12-27.txt)). It does not count as this test.
 

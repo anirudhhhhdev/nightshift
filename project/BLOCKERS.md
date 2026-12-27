@@ -1,5 +1,5 @@
 # Needs the owner
-1. Create the GitHub repository.
-2. Decided on 2026-12-27: start with the free trial (`render.free.yaml`). The $13 a month setup is not approved.
-3. A Claude API key with credit, pasted into Render.
-4. Connect the GitHub App from the dashboard's Settings page.
+1. A Claude API key with credit, pasted into Render as `ANTHROPIC_API_KEY`.
+2. Create the owner account on the site with `SETUP_TOKEN` from Render.
+3. Connect GitHub on the Settings page.
+4. Before the free database ends (about 2027-01-26): approve $13 a month, or let the trial end.

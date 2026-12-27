@@ -1,0 +1,5 @@
+{% extends "base.html" %}{% block title %}Nightshift: sign in{% endblock %}
+{% block main %}<section class="narrow"><h1>Nightshift</h1>
+{% if setup %}<p>Create the owner account. The setup code is the value of <code>SETUP_TOKEN</code> in the host's environment settings.</p>
+<form method="post" action="/setup" class="stack"><label>Setup code <input name="token" type="password" required autocomplete="off"></label><label>Username <input name="username" required autocomplete="username"></label><label>Password (12 characters or more) <input name="password" type="password" minlength="12" required autocomplete="new-password"></label><button class="primary">Create account</button></form>
+{% else %}<form method="post" action="/login" class="stack"><label>Username <input name="username" required autocomplete="username"></label><label>Password <input name="password" type="password" required autocomplete="current-password"></label><button class="primary">Sign in</button></form>{% endif %}</section>{% endblock %}

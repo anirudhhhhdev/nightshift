@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% block title %}#{{ task.id }} {{ task.title }}{% endblock %}
+{% block main %}
+<p class="small"><a href="/projects/{{ project.id }}">{{ project.name }}</a></p><h1>#{{ task.id }} {{ task.title }}</h1>
+<p>{{ badge(task.status) }} {{ task.stage|lower }}{% if task.control %}, {{ task.control }} requested{% endif %} <progress max="100" value="{{ task.progress }}" aria-label="Progress"></progress> {{ task.progress }}%</p>
+{% if task.error %}<p class="notice">{{ task.error }}</p>{% endif %}
+{% for a in approvals if a.status == "pending" %}{{ approval(a) }}{% endfor %}
+<dl><div><dt>Spent</dt><dd>{{ cost.cents|usd }} of {{ task.budget_cents|usd }}</dd></div><div><dt>Agent time</dt><dd>{{ "%.0f"|format(cost.seconds / 60) }} of {{ task.max_minutes }} min</dd></div><div><dt>Priority</dt><dd>P{{ task.priority }}</dd></div><div><dt>Created</dt><dd>{{ task.created_at|ago }}</dd></div><div><dt>Last step</dt><dd>{{ task.last_execution_at|ago }}</dd></div><div><dt>Retries now</dt><dd>{{ task.retry_count }} of {{ task.max_retries }}</dd></div>{% if task.branch %}<div><dt>Branch</dt><dd>{{ task.branch }}</dd></div>{% endif %}{% if task.checkpoint.pr_url %}<div><dt>Pull request</dt><dd><a href="{{ task.checkpoint.pr_url }}" rel="noreferrer">#{{ task.checkpoint.pr }}</a></dd></div>{% endif %}{% if task.required_permissions %}<div><dt>Permissions asked for</dt><dd>{{ task.required_permissions|join(", ")|words }}</dd></div>{% endif %}</dl>
+{% if user.role == "owner" %}<section class="controls">
+{% if task.status in ("RUNNING", "RECOVERING", "QUEUED", "WAITING_FOR_APPROVAL", "BLOCKED") %}{{ post("/tasks/%s/pause"|format(task.id), "Pause") }}{% endif %}
+{% if task.status not in ("COMPLETED", "FAILED") %}{{ post("/tasks/%s/stop"|format(task.id), "Stop", "danger", "Stop this task for good?") }}{% endif %}</section>
+{% if task.status in ("PENDING", "PAUSED", "BLOCKED", "FAILED") and task.stage != "DEPLOY" %}<form method="post" action="/tasks/{{ task.id }}/resume" class="stack"><input type="hidden" name="csrf" value="{{ user.csrf }}"><label>Message for the agent (optional) <textarea name="note" rows="3"></textarea></label><label>Budget (USD) <input name="budget" type="number" step="0.01" min="{{ '%.2f'|format(task.budget_cents / 100) }}" value="{{ '%.2f'|format(task.budget_cents / 100) }}"></label><button class="primary">{{ "Start" if task.status == "PENDING" else "Continue" }}</button></form>{% endif %}{% endif %}
+<section><h2>Request</h2><p class="pre">{{ task.description }}</p></section>
+<section><h2>Log</h2><ol class="log">{% for e in events %}<li class="{{ e.level }}"><time datetime="{{ e.at.isoformat() }}">{{ e.at.strftime("%d %b %H:%M:%S") }}</time> <span>{{ e.message }}</span></li>{% else %}<li>Nothing has happened yet</li>{% endfor %}</ol></section>
+{% if recovery %}<section><h2>Recovery</h2><ol class="log">{% for r in recovery %}<li><time datetime="{{ r.at.isoformat() }}">{{ r.at.strftime("%d %b %H:%M:%S") }}</time> <span>{{ r.reason }}. {{ r.finding }}</span></li>{% endfor %}</ol></section>{% endif %}
+{% endblock %}

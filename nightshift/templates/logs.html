@@ -1,0 +1,7 @@
+{% extends "base.html" %}{% block title %}Logs{% endblock %}
+{% block main %}<h1>Logs</h1><p class="small">Times are UTC.</p>
+{% macro when(t) %}<time datetime="{{ t.isoformat() }}">{{ t.strftime("%d %b %H:%M:%S") }}</time>{% endmacro %}
+<section><h2>Tasks</h2><ol class="log">{% for e in events %}<li class="{{ e.level }}">{{ when(e.at) }} <span><a href="/tasks/{{ e.task_id }}">#{{ e.task_id }}</a> {{ e.message }}</span></li>{% else %}<li>Empty</li>{% endfor %}</ol></section>
+<section><h2>Recovery</h2><ol class="log">{% for r in recovery %}<li>{{ when(r.at) }} <span>#{{ r.task_id }} {{ r.reason }}. {{ r.finding }}</span></li>{% else %}<li>No crash has needed recovery</li>{% endfor %}</ol></section>
+<section><h2>Who did what</h2><ol class="log">{% for a in audit %}<li>{{ when(a.at) }} <span>{{ a.actor }}: {{ a.action }} {{ a.target }}</span></li>{% endfor %}</ol></section>
+<section><h2>Notifications</h2><ol class="log">{% for n in notes %}<li>{{ when(n.created_at) }} <span>{{ n.kind|words }} ({{ "sent" if n.sent_at else "not sent" }}): {{ n.message }}</span></li>{% else %}<li>Empty</li>{% endfor %}</ol></section>{% endblock %}

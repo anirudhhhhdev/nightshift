@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block main %}
+{% set online = worker.alive %}
+<h1 class="sr">Dashboard</h1>
+{% if needs %}<section class="notice"><h2>Before the agent can work</h2><ol>{% for n in needs %}<li>{{ n }}</li>{% endfor %}</ol></section>{% endif %}
+<section class="stats" aria-label="Status">
+<div><h2>Worker</h2><p class="big"><span class="dot {{ 'on' if online else 'off' }}"></span>{{ ("paused" if paused else "online") if online else "offline" }}</p><p class="small">Last heartbeat {{ worker.heartbeat_at|ago }}</p></div>
+<div><h2>Working on</h2>{% if running %}<p class="big"><a href="/tasks/{{ running.id }}">#{{ running.id }}</a> {{ running.progress }}%</p><p class="small">{{ running.project }}, {{ running.stage|lower }}</p>{% else %}<p class="big">Nothing</p><p class="small">Idle costs no API credit</p>{% endif %}</div>
+<div><h2>In the queue</h2><p class="big">{{ queued }}</p><p class="small">waiting to start</p></div>
+<div><h2>Budget this month</h2><p class="big">{{ money.spent|usd }}</p><progress max="100" value="{{ money.percent }}" aria-label="Budget used"></progress><p class="small">{{ money.left|usd }} left of {{ money.limit|usd }}</p></div>
+<div><h2>Agent time this month</h2><p class="big">{{ "%.1f"|format(use.seconds / 3600) }} h</p><p class="small">{{ use.sessions }} sessions, {{ "{:,}".format(use.tokens) }} tokens</p></div>
+</section>
+{% if user.role == "owner" %}<section class="controls" aria-label="Controls">
+{% if paused %}{{ post("/agent/resume", "Resume agent", "primary") }}{% else %}{{ post("/agent/pause", "Pause agent") }}{% endif %} {{ post("/agent/restart", "Restart worker") }}</section>{% endif %}
+{% if approvals %}<section><h2>Waiting for your answer</h2>{% for a in approvals %}{{ approval(a) }}{% endfor %}</section>{% endif %}
+<section><h2>Tasks</h2>
+{% if tasks %}<div class="scroll"><table><thead><tr><th>Task</th><th>Project</th><th>Status</th><th>Stage</th><th>Progress</th></tr></thead><tbody>
+{% for t in tasks %}<tr><td><a href="/tasks/{{ t.id }}">#{{ t.id }} {{ t.title }}</a></td><td>{{ t.project }}</td><td>{{ badge(t.status) }}</td><td>{{ t.stage|lower }}</td><td>{{ t.progress }}%</td></tr>{% endfor %}</tbody></table></div>
+{% else %}<p>No tasks yet. {% if projects %}Open a project to add one.{% else %}Add a project first.{% endif %}</p>{% endif %}</section>
+<section><h2>Projects</h2>
+{% if projects %}<div class="scroll"><table><thead><tr><th>Project</th><th>Now</th><th>Done</th><th>Open</th><th>Failed</th><th>Completion</th></tr></thead><tbody>
+{% for p in projects %}{% set total = p.done + p.open + p.failed %}<tr><td><a href="/projects/{{ p.id }}">{{ p.name }}</a></td><td>{{ "paused" if p.paused else (p.stage or "idle")|lower }}</td><td>{{ p.done }}</td><td>{{ p.open }}</td><td>{{ p.failed }}</td><td>{{ (100 * p.done // total) if total else 0 }}%</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+{% if user.role == "owner" %}<details{% if not projects %} open{% endif %}><summary>Add a project</summary>{% set p = none %}{% include "project_form.html" %}</details>{% endif %}</section>
+{% endblock %}

@@ -1,0 +1,11 @@
+<form method="post" action="/projects" class="stack"><input type="hidden" name="csrf" value="{{ user.csrf }}">
+<label>GitHub repository (owner/name) <input name="repo" required value="{{ p.repo if p }}"{% if p %} readonly{% endif %}></label>
+<label>Name <input name="name" value="{{ p.name if p }}"></label>
+<label>What the project is for <textarea name="goal" rows="3">{{ p.goal if p }}</textarea></label>
+<label>Production addresses to check after a deploy, separated by spaces <input name="health_urls" value="{{ p.health_urls|join(' ') if p }}"></label>
+<label>Render service ID <input name="render_service_id" placeholder="srv-..." value="{{ (p.render_service_id or '') if p }}"></label>
+<label>Vercel project ID <input name="vercel_project_id" placeholder="prj_..." value="{{ (p.vercel_project_id or '') if p }}"></label>
+<label>Database <input name="database_kind" placeholder="PostgreSQL, MongoDB, Firebase, Supabase..." value="{{ (p.database_kind or '') if p }}"></label>
+<label>Names of its environment variables (never the values) <input name="env_var_names" value="{{ p.env_var_names|join(' ') if p }}"></label>
+<label class="check"><input type="checkbox" name="auto_merge" value="true"{% if p and p.auto_merge %} checked{% endif %}> Merge without asking when checks pass. Public repositories and risky changes always ask.</label>
+<button class="primary">Save project</button></form>

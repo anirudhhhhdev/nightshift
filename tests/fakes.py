@@ -1,4 +1,4 @@
-"""SIMULATION, for tests only. One local server stands in for the Anthropic and GitHub APIs.
+"""SIMULATION, for tests only. One local server stands in for the Anthropic, GitHub, Render, Vercel, Supabase and Firebase APIs.
 
 The scripted "agent" makes real git commits in real repositories, so everything on our side of the API is exercised:
 the SDK client, git, the queue, crash recovery. It says nothing about how well Claude itself does a task.
@@ -22,7 +22,9 @@ app = FastAPI()
 ids = itertools.count(1)
 sessions, files, prs, ci_plan, calls = {}, {}, {}, {}, []
 lock = threading.RLock()
-flags = {"mergeable": True, "delay_create": 0, "delay_merge": 0, "delay_pr": 0, "private": False, "fail_next": 0, "lag": 0}
+flags = {"mergeable": True, "delay_create": 0, "delay_merge": 0, "delay_pr": 0, "private": False, "fail_next": 0, "lag": 0, "issues_allowed": True, "auto_deploy": True, "deploys": [], "broken": [], "env_error": None, "delay_host": 0}
+hosting = {"render": [], "vercel": [], "production": None, "hidden": False, "env": {}, "log": []}
+issues = []
 
 
 def stamp():
@@ -219,7 +221,9 @@ def installation(o: str, n: str):
 @app.post("/app/installations/{i}/access_tokens")
 def access(i: int, body: dict):
     calls.append(("token", body))
-    return {"token": "ghs_" + body["permissions"]["contents"]}
+    if "issues" in body["permissions"] and not flags["issues_allowed"]:
+        return JSONResponse({"message": "The permissions requested are not granted to this installation."}, 422)
+    return {"token": "ghs_" + body["permissions"].get("contents", "issues")}
 
 
 @app.get("/repos/{o}/{n}")
@@ -281,6 +285,7 @@ def merge(o: str, n: str, k: int, body: dict):
         git("merge", "-q", "--no-ff", "-m", f"Merge #{k}", f"origin/{p['branch']}", cwd=f"{tmp}/m")
         git("push", "-q", "origin", "HEAD:main", cwd=f"{tmp}/m")
         p |= {"merged": True, "state": "closed", "merge_commit_sha": git("rev-parse", "HEAD", cwd=f"{tmp}/m")}
+    pushed(p["merge_commit_sha"])
     time.sleep(flags["delay_merge"])
     return {"sha": p["merge_commit_sha"], "merged": True}
 
@@ -302,7 +307,163 @@ def job_log(o: str, n: str, j: int):
     return PlainTextResponse("E   AssertionError: expected 2, got 3")
 
 
+@app.get("/repos/{o}/{n}/issues")
+def list_issues(o: str, n: str):
+    return issues[::-1]
+
+
+# Render and Vercel. A deploy is finished the second time somebody asks about it.
+def pushed(sha):
+    if "render" in flags["deploys"] and flags["auto_deploy"]:
+        render_deploy(sha, "new_commit")
+    if "vercel" in flags["deploys"]:
+        vercel_deploy(sha)
+
+
+def render_deploy(sha, trigger):
+    d = {"id": f"dep-{next(ids)}", "commit": {"id": sha}, "status": "build_in_progress", "createdAt": stamp(), "trigger": trigger, "asked": 0}
+    hosting["render"].insert(0, d)
+    return d
+
+
+def vercel_deploy(sha, meta=None):
+    d = {"uid": f"dpl_{next(ids)}", "state": "BUILDING", "created": int(time.time() * 1000), "meta": {"githubCommitSha": sha, **(meta or {})}, "isRollbackCandidate": False, "asked": 0}
+    hosting["vercel"].insert(0, d)
+    return d
+
+
+@app.get("/v1/services/{s}")
+def service(s: str):
+    return {"id": s, "autoDeploy": "yes" if flags["auto_deploy"] else "no"}
+
+
+@app.get("/v1/services/{s}/deploys")
+def render_list(s: str):
+    for d in hosting["render"]:
+        d["asked"] += 1
+        if d["status"] == "build_in_progress" and d["asked"] > 1:
+            for other in hosting["render"]:
+                if other["status"] == "live":
+                    other["status"] = "deactivated"
+            d["status"] = "live"
+    return [{"deploy": d, "cursor": "x"} for d in hosting["render"]]
+
+
+@app.post("/v1/services/{s}/deploys", status_code=201)
+def render_start(s: str, body: dict):
+    hosting["log"].append(["render deploy", body])
+    d = render_deploy(body.get("commitId") or head("acme", "shop", "main"), "api")
+    time.sleep(flags["delay_host"])
+    return d
+
+
+@app.post("/v1/services/{s}/rollback", status_code=201)
+def render_rollback(s: str, body: dict):
+    hosting["log"].append(["render rollback", body])
+    target = next(d for d in hosting["render"] if d["id"] == body["deployId"])
+    if target["status"] != "deactivated":
+        return JSONResponse({"message": "deploy is not eligible"}, 400)
+    flags["auto_deploy"] = False
+    d = render_deploy(target["commit"]["id"], "rollback")
+    time.sleep(flags["delay_host"])
+    return d
+
+
+@app.put("/v1/services/{s}/env-vars/{key}")
+def render_env(s: str, key: str, body: dict):
+    if flags["env_error"]:
+        return JSONResponse({"message": f"cannot use {body['value']}"}, 400)
+    hosting["env"][key] = body["value"]
+    return {"key": key, "value": body["value"]}
+
+
+@app.get("/v9/projects/{p}")
+def vercel_project(p: str):
+    return {"id": p, "name": "shop", "link": {"type": "github", "repoId": 7, "productionBranch": "main"}, "targets": {"production": {"id": hosting["production"]}}}
+
+
+@app.get("/v6/deployments")
+def vercel_list(projectId: str):  # noqa: N803
+    for d in hosting["vercel"][::-1]:
+        d["asked"] += 1
+        if d["state"] == "BUILDING" and d["asked"] > 1:
+            d |= {"state": "READY", "readySubstate": "STAGED"}
+            if not hosting["hidden"]:
+                show(d)
+    return {"deployments": hosting["vercel"]}
+
+
+def show(d):
+    hosting["production"] = d["uid"]
+    d |= {"readySubstate": "PROMOTED", "isRollbackCandidate": True}
+
+
+@app.post("/v13/deployments")
+def vercel_start(body: dict, forceNew: str = "0"):  # noqa: N803
+    hosting["log"].append(["vercel deploy", {**body, "forceNew": forceNew}])
+    return {"id": vercel_deploy(body["gitSource"].get("sha") or head("acme", "shop", "main"), body.get("meta"))["uid"]}
+
+
+@app.post("/v1/projects/{p}/rollback/{d}", status_code=201)
+def vercel_rollback(p: str, d: str):
+    hosting["log"].append(["vercel rollback", d])
+    hosting.update(production=d, hidden=True)
+
+
+@app.post("/v10/projects/{p}/promote/{d}", status_code=201)
+def vercel_promote(p: str, d: str):
+    hosting["log"].append(["vercel promote", d])
+    hosting["hidden"] = False
+    show(next(x for x in hosting["vercel"] if x["uid"] == d))
+
+
+@app.post("/v10/projects/{p}/env", status_code=201)
+def vercel_env(p: str, body: dict, upsert: str = "false"):
+    hosting["env"][body["key"]] = body["value"]
+    hosting["log"].append(["vercel env", {"target": body["target"], "upsert": upsert}])
+    return {}
+
+
+@app.get("/site/{host}")
+def site(host: str):
+    """The project's own website. It breaks when a commit from the `broken` list, or the "newest" merge, is live."""
+    if host == "render":
+        sha = next((d["commit"]["id"] for d in hosting["render"] if d["status"] == "live"), None)
+    else:
+        sha = next((d["meta"]["githubCommitSha"] for d in hosting["vercel"] if d["uid"] == hosting["production"]), None)
+    return PlainTextResponse(sha or "", 500 if sha in flags["broken"] else 200)
+
+
+# databases
+@app.get("/auth/v1/health")
+def supabase(r: Request):
+    return {"name": "GoTrue"} if r.headers.get("apikey") == "good" else JSONResponse({"message": "Invalid API key"}, 401)
+
+
+@app.post("/google-token")
+def google_token():
+    return {"access_token": "ya29.test"}
+
+
+@app.post("/firestore/projects/{p}/databases/{db}/documents:listCollectionIds")
+def collections(p: str, db: str, r: Request):
+    return {"collectionIds": ["users", "orders"]} if r.headers.get("authorization") == "Bearer ya29.test" else JSONResponse({}, 403)
+
+
 # test controls
+@app.post("/_issue")
+def add_issue(body: dict):
+    issues.append({"number": next(ids), "title": "Broken button", "body": "It does nothing", "author_association": "NONE", "user": {"login": "someone"}, "created_at": stamp().replace("+00:00", "Z"), **body})
+    return issues[-1]
+
+
+@app.post("/_push")
+def push(body: dict):
+    sha = body.get("sha") or head("acme", "shop", "main")
+    pushed(sha)
+    return {"sha": sha}
+
+
 @app.post("/_flags")
 def set_flags(body: dict):
     ci_plan.update(body.pop("ci", {}))
@@ -312,7 +473,7 @@ def set_flags(body: dict):
 
 @app.get("/_state")
 def state():
-    return {"calls": calls, "prs": list(prs.values()), "sessions": [{k: s.get(k) for k in ("id", "status", "metadata", "turn", "budget", "interrupted", "answer", "events", "repo")} for s in sessions.values()]}
+    return {"calls": calls, "prs": list(prs.values()), "sessions": [{k: s.get(k) for k in ("id", "status", "metadata", "turn", "budget", "interrupted", "answer", "events", "repo")} for s in sessions.values()], "hosting": hosting}
 
 
 if __name__ == "__main__":

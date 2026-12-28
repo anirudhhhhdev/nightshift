@@ -1,10 +1,11 @@
 // Keeps the page current without losing what someone is typing or has opened.
 const page = location.pathname;
-if (page === "/" || page.startsWith("/tasks/")) {
+if (page === "/" || page.startsWith("/tasks/") || page.startsWith("/projects/")) {
   setInterval(async () => {
     const main = document.getElementById("main");
     const typing = main.contains(document.activeElement) && document.activeElement.matches("input,textarea,select,button,summary");
-    const dirty = [...main.querySelectorAll("textarea,input:not([type=hidden])")].some((f) => f.type === "checkbox" ? f.checked !== f.defaultChecked : f.value !== f.defaultValue);
+    const dirty = [...main.querySelectorAll("textarea,input:not([type=hidden])")].some((f) => f.type === "checkbox" ? f.checked !== f.defaultChecked : f.value !== f.defaultValue)
+      || [...main.querySelectorAll("select")].some((s) => s.selectedIndex !== Math.max(0, [...s.options].findIndex((o) => o.defaultSelected)));
     if (document.hidden || typing || dirty || main.querySelector("details[open]")) return;
     try {
       const reply = await fetch(page, { headers: { Accept: "text/html" } });

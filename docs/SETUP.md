@@ -6,12 +6,18 @@
 4. **GitHub.** In Settings press Connect GitHub, confirm on GitHub, and choose the repositories it may use.
 5. **First task.** Add a project, then a small task such as "Add a line about running the tests to the README".
 
+## Connecting a project's hosts and database
+
+- Add the keys below in Render, then the project's Render service ID (`srv-...`) or Vercel project ID (`prj_...`) under Change project details.
+- Under Database, paste the connection string. A database user that can only read is the safest choice.
+- If you connected GitHub before 2026-12-28, open the App on GitHub and accept its new permission to read issues.
+
 ## Optional settings
 
 | Name | What it adds |
 | --- | --- |
-| `RENDER_API_KEY` | follows Render deploys |
-| `VERCEL_TOKEN`, `VERCEL_TEAM_ID` | follows Vercel deploys |
+| `RENDER_API_KEY` | follows Render deploys, and can deploy, roll back and change settings |
+| `VERCEL_TOKEN`, `VERCEL_TEAM_ID` | the same for Vercel |
 | `NOTIFY_WEBHOOK_URL` | messages to Discord or Slack |
 | `BREVO_API_KEY`, `EMAIL_FROM`, `NOTIFY_EMAIL_TO` | messages by email |
 | `AGENT_MODEL`, `AGENT_EFFORT` | another Claude model or effort level |

@@ -17,11 +17,13 @@ from . import notify
 from .engine import bundle_name, handover
 from .errors import Blocked, Permanent, Transient
 from .github import READ
+from .operations import Operations
 from .store import LeaseLost
 
 log = logging.getLogger("nightshift.worker")
 PROGRESS = {"PREPARE": 2, "AGENT": 5, "PUBLISH": 70, "CI": 80, "MERGE": 88, "DEPLOY": 94}
 MAX_FIX_ROUNDS = 3
+MILESTONES = (5, 10, 25, 50, 100, 250, 500)  # finished tasks in one project
 SELF_CLEARING = ("anthropic", "github", "monthly_budget")  # blocks that end when a setting changes
 
 
@@ -55,6 +57,7 @@ class Lease:
 class Worker:
     def __init__(self, config, store, engine, github, hosts):
         self.config, self.store, self.engine, self.github, self.hosts = config, store, engine, github, hosts
+        self.operations = Operations(config, store, github, hosts)
         self.id = f"{os.environ.get('RENDER_INSTANCE_ID') or socket.gethostname()}-{uuid.uuid4().hex[:6]}"
         self.started, self.stopping, self.maintained = now(), threading.Event(), 0
 
@@ -64,6 +67,8 @@ class Worker:
             signal.signal(s, lambda *_: self.stopping.set())
         self.store.beat(self.id)
         log.info("worker %s started", self.id)
+        beside = threading.Thread(target=self.operations.run, args=(self.stopping,), daemon=True)
+        beside.start()
         failures = 0
         while not self.stopping.is_set():
             try:
@@ -77,6 +82,7 @@ class Worker:
                 worked = False
             if not worked:
                 self.stopping.wait(min(60, self.config.poll_seconds / 4 * (1 + failures)))
+        beside.join(5)  # whatever it is still doing is written down and is picked up again after the restart
         self.store.stop_worker(self.id)
         log.info("worker %s stopped", self.id)
 
@@ -393,6 +399,7 @@ class Worker:
             do=lambda: self.github.open_pr(repo, task["branch"], project["default_branch"], work["title"], body),
             find=lambda: self.github.find_pr(repo, task["branch"]),
         )  # fmt: skip
+        s.notify("milestone", f"{project['name']}: task #{task['id']} ({task['title']}) has a pull request ready. Its checks are running. {pr['url']}", f"milestone:pr:{task['id']}")
         self.go(task, "CI", self.config.poll_seconds, f"Pull request: {pr['url']}", pr=pr["number"], pr_url=pr["url"], sha=pushed["sha"], flags=pushed["flags"], since=now(), bundle_waits=0)
 
     def ci(self, task, project):
@@ -443,35 +450,72 @@ class Worker:
             )  # fmt: skip
         else:
             merged = {"sha": pr["merge_commit_sha"]}
+        s.notify("milestone", f"{project['name']}: task #{task['id']} ({task['title']}) is merged. Checking production next.", f"milestone:merged:{task['id']}")
         self.go(task, "DEPLOY", self.config.poll_seconds, f"Merged as {merged['sha'][:7]}", merged_sha=merged["sha"], since=now())
 
     def deploy(self, task, project):
-        cp, poll = task["checkpoint"], self.config.poll_seconds
-        waited, sha = now() - cp["since"], cp["merged_sha"]
-        hosts = [d for d in (self.hosts.render(project["render_service_id"], sha), self.hosts.vercel(project["vercel_project_id"], sha)) if d]
-        expected = bool(self.config.render_api_key and project["render_service_id"]) + bool(self.config.vercel_token and project["vercel_project_id"])
+        s, cp, poll = self.store, task["checkpoint"], self.config.poll_seconds
+        waited, sha, notes = now() - cp["since"], cp["merged_sha"], []
+        names = self.hosts.connected(project)
+        found = {h: d for h in names if (d := self.hosts.of_commit(project, h, sha))}
         main = self.github.ci(project["repo"], sha)
-        states = [d["state"] for d in hosts] + {"waiting": ["building"], "failed": ["failed"]}.get(main["state"], [])
+        states = [d["state"] for d in found.values()] + {"waiting": ["building"], "failed": ["failed"]}.get(main["state"], [])
         if "failed" in states:
-            what = [f"{d['host']} deploy: {d['raw']}" for d in hosts if d["state"] == "failed"] + main["failures"]
+            what = [f"{d['host']} deploy: {d['raw']}" for d in found.values() if d["state"] == "failed"] + main["failures"]
             return self._deploy_failed(task, project, "\n".join(what))
         if main["state"] == "none" and cp["ci"] == "passed" and waited < 9 * poll:
             states.append("building")  # the checks on the default branch have not appeared yet
-        if "building" in states or (len(hosts) < expected and waited < 18 * poll):
-            if waited > 2400:
-                return self._deploy_failed(task, project, "The deploy did not finish within 40 minutes")
+        missing = len(names) - len(found)
+        if "building" not in states and "render" in names and "render" not in found and waited > 3 * poll and not self.hosts.auto_deploys(project):
+            if s.rolled_back(project["id"], "render"):  # our own rollback can turn automatic deploys off
+                s.once(task, f"deploy:{task['id']}:{sha}", "start Render deploy",
+                       do=lambda: {"id": self.hosts.start(project, "render", sha)}, find=lambda: self.hosts.of_commit(project, "render", sha) and {})  # fmt: skip
+                states.append("building")
+            else:
+                s.ask_host(project["id"], "render", "deploy", f"Deploy {sha[:7]} to Render", params={"sha": sha}, task_id=task["id"], dedupe_key=f"deploy:{task['id']}",
+                           reason="Automatic deploys are turned off for this service.")  # fmt: skip
+                notes.append("Render does not deploy this service by itself, so the new version waits for your approval on the dashboard")
+                missing -= 1
+        if "staged" in states:
+            if s.rolled_back(project["id"], "vercel"):  # after a rollback Vercel builds new versions without showing them
+                s.once(task, f"promote:{task['id']}:{sha}", "promote Vercel deployment", do=lambda: self.hosts.promote(project, found["vercel"]["id"]) or {},
+                       find=lambda: {} if self.hosts.of_commit(project, "vercel", sha)["state"] == "live" else None)  # fmt: skip
+                states.append("building")
+            elif waited < 12 * poll:
+                states.append("building")
+            else:
+                notes.append("Vercel built the new version, but visitors get it only when you promote it in Vercel")
+        if "building" in states or (missing > 0 and waited < 18 * poll):
+            if waited > 240 * poll:
+                return self._deploy_failed(task, project, f"The deploy did not finish within {240 * poll / 60:.0f} minutes")
             return self.go(task, "DEPLOY", 2 * poll)
         checks = [self.hosts.healthy(u) for u in project["health_urls"]]
         if not all(ok for ok, _ in checks):
             if waited < 60 * poll:
                 return self.go(task, "DEPLOY", 2 * poll)
-            return self._deploy_failed(task, project, "; ".join(text for ok, text in checks if not ok))
-        facts = [f"{d['host']} is live" for d in hosts] + [text for _, text in checks]
-        if len(hosts) < expected:
+            why = "; ".join(text for ok, text in checks if not ok)
+            self._offer_rollback(task, project, found, why)
+            return self._deploy_failed(task, project, why)
+        facts = [f"{d['host']} is live" for d in found.values() if d["state"] == "live"] + notes + [text for _, text in checks]
+        if missing > 0:
             facts.append("a host did not start a new deploy for this commit")
         if not project["health_urls"]:
             facts.append("production was not checked, because the project has no health URL")
         self._complete(task, project, "; ".join(facts))
+
+    def _offer_rollback(self, task, project, found, why):
+        """The new version is live but broken. Going back is quick, and it is the owner's decision."""
+        for host in found:
+            try:
+                live, before = self.hosts.versions(project, host)
+            except Transient as e:
+                self.store.log(task["id"], f"No rollback could be offered: {e}", "warning")
+                continue
+            if live and before and live["sha"] == task["checkpoint"]["merged_sha"]:
+                self.store.ask_host(
+                    project["id"], host, "rollback", f"Put {live['host']} back from {live['sha'][:7]} to {(before['sha'] or before['id'])[:7]}", params={"from": live["id"], "target": before["id"]},
+                    reason=f"The new version is live but does not work: {why}. Going back does not undo changes to a database.", task_id=task["id"], dedupe_key=f"rollback:{task['id']}:{host}",
+                )  # fmt: skip
 
     def _deploy_failed(self, task, project, why):
         s = self.store
@@ -491,6 +535,9 @@ class Worker:
         s.remember(project["id"], "completed_feature", f"Task #{task['id']}: {task['title']}", f"{task['checkpoint']['pr_url']}. {facts}")
         s.release(task, status="COMPLETED", progress=100, completed_at=dt.datetime.now(dt.UTC), error=None)
         s.notify("deployment_succeeded", f"{project['name']}: task #{task['id']} ({task['title']}) is merged. {facts}", f"done:{task['id']}")
+        done = s.one("SELECT count(*) AS n FROM tasks WHERE project_id=%s AND status='COMPLETED'", project["id"])["n"]
+        if done in MILESTONES:
+            s.notify("milestone", f"{project['name']}: {done} tasks are finished.", f"milestone:count:{project['id']}:{done}")
         left = s.one("SELECT count(*) AS n FROM tasks WHERE project_id=%s AND status NOT IN ('COMPLETED','FAILED')", project["id"])["n"]
         if not left:
             s.notify("project_finished", f"{project['name']}: every task in the queue is finished.", f"finished:{project['id']}:{task['id']}")

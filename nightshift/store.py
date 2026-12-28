@@ -11,7 +11,7 @@ MEMORY_KINDS = (
     "architecture", "decision", "requirement", "completed_feature", "pending_feature",
     "code_structure", "build", "test_result", "error", "next_action",
 )  # fmt: skip
-DEFAULTS = {"agent_paused": False, "monthly_budget_cents": 1000, "restart_after": None}
+DEFAULTS = {"milestone_alerts": True, "agent_paused": False, "monthly_budget_cents": 1000, "restart_after": None}
 
 
 class LeaseLost(Exception):
@@ -43,20 +43,24 @@ class Store:
     def set(self, key, value):
         self.run("INSERT INTO settings VALUES (%s,%s) ON CONFLICT (key) DO UPDATE SET value=excluded.value", key, Jsonb(value))
 
+    def seal(self, secret):
+        return self.fernet.encrypt(secret.encode()).decode()
+
+    def unseal(self, sealed):
+        try:
+            return self.fernet.decrypt(sealed.encode()).decode()
+        except InvalidToken:
+            raise RuntimeError("A stored secret cannot be decrypted: APP_SECRET has changed") from None
+
     def put_credential(self, name, secret):
         self.run(
             "INSERT INTO credentials(name,ciphertext) VALUES (%s,%s) ON CONFLICT (name) DO UPDATE SET ciphertext=excluded.ciphertext, updated_at=now()",
-            name, self.fernet.encrypt(secret.encode()).decode(),
+            name, self.seal(secret),
         )  # fmt: skip
 
     def credential(self, name):
         row = self.one("SELECT ciphertext FROM credentials WHERE name=%s", name)
-        if not row:
-            return None
-        try:
-            return self.fernet.decrypt(row["ciphertext"].encode()).decode()
-        except InvalidToken:
-            raise RuntimeError(f"Credential {name} cannot be decrypted: APP_SECRET has changed") from None
+        return self.unseal(row["ciphertext"]) if row else None
 
     # logs
     def log(self, task_id, message, level="info"):
@@ -66,6 +70,8 @@ class Store:
         self.run("INSERT INTO audit_log(actor,action,target) VALUES (%s,%s,%s)", actor, action, str(target)[:500])
 
     def notify(self, kind, message, dedupe_key):
+        if kind == "milestone" and not self.get("milestone_alerts"):
+            return
         self.run(
             "INSERT INTO notifications(kind,message,dedupe_key) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
             kind, message[:1500], dedupe_key,
@@ -181,6 +187,23 @@ class Store:
                     (row["task_id"], row["task_id"]),
                 )
         return row
+
+    # changes on Render and Vercel
+    def ask_host(self, project_id, host, operation, summary, *, approved=False, by="worker", reason="", params=None, secret=None, task_id=None, dedupe_key=None):
+        """Write down a host change. The worker carries it out once it is approved. Returns None when it was already written down."""
+        row = self.one(
+            """INSERT INTO host_actions(project_id,task_id,host,operation,summary,reason,params,secret,status,requested_by,decided_by,dedupe_key)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (dedupe_key) DO NOTHING RETURNING *""",
+            project_id, task_id, host, operation, summary, reason[:2000], Jsonb(params or {}), self.seal(secret) if secret else None,
+            "approved" if approved else "waiting", by, by if approved else None, dedupe_key,
+        )  # fmt: skip
+        if row and not approved:
+            self.notify("approval_needed", f"Approval needed: {summary}", f"host-approval:{row['id']}")
+        return row
+
+    def rolled_back(self, project_id, host):
+        """Whether Nightshift ever took this project back a version there. Hosts then stop publishing new versions by themselves."""
+        return bool(self.one("SELECT 1 AS x FROM host_actions WHERE project_id=%s AND host=%s AND operation='rollback' AND status IN ('following','done') LIMIT 1", project_id, host))
 
     # money
     def month_spent(self):

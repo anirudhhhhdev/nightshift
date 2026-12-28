@@ -19,6 +19,7 @@ from nightshift.db import connect, migrate
 from nightshift.engine import ManagedAgents
 from nightshift.github import GitHub
 from nightshift.hosts import Hosts
+from nightshift.operations import Operations
 from nightshift.store import Store
 from nightshift.worker import Worker
 
@@ -50,6 +51,7 @@ class World:
         self.env = {
             "DATABASE_URL": ADMIN.rsplit("/", 1)[0] + "/" + self.name, "APP_SECRET": "x" * 40, "SETUP_TOKEN": "setup-code", "ANTHROPIC_API_KEY": "test-key",
             "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}", "GITHUB_API_URL": f"http://127.0.0.1:{port}", "GITHUB_WEB_URL": f"file://{self.root}", "LEASE_SECONDS": "2", "POLL_SECONDS": "0.1",
+            "RENDER_API_URL": f"http://127.0.0.1:{port}", "VERCEL_API_URL": f"http://127.0.0.1:{port}", "RENDER_API_KEY": "rk", "VERCEL_TOKEN": "vt",
         }  # fmt: skip
         os.environ.update(self.env)
         self.fake = subprocess.Popen([sys.executable, str(HERE / "fakes.py"), str(port)], env={**os.environ, "FAKE_ROOT": str(self.root)})
@@ -84,6 +86,31 @@ class World:
         self.flags(private=private)
         return self.store.one("INSERT INTO projects(name,repo,auto_merge) VALUES (%s,%s,%s) RETURNING id", name.split("/")[1], self.repo(name), auto_merge)["id"]
 
+    def hosted(self, host, **kw):
+        """A project that is already live on a host, with a website to look at."""
+        pid = self.project(**kw)
+        column = {"render": "render_service_id", "vercel": "vercel_project_id"}[host]
+        self.store.run(f"UPDATE projects SET {column}='x1', health_urls=%s WHERE id=%s", [f"{self.env['RENDER_API_URL']}/site/{host}"], pid)
+        self.flags(deploys=[host])
+        first = self.http.post("/_push", json={}).json()["sha"]
+        hosts = Hosts(self.config)
+        self.until(lambda: hosts.versions(self.store.project(pid), host)[0])
+        return pid, first
+
+    @property
+    def operations(self):
+        return Operations(self.config, self.store, GitHub(self.config, self.store), Hosts(self.config))
+
+    def settle(self, action_id, *statuses):
+        """Let the operations thread's work happen until a host change is finished."""
+        o = self.operations
+
+        def step():
+            o.host_actions()
+            return (a := self.store.one("SELECT * FROM host_actions WHERE id=%s", action_id))["status"] in statuses and a
+
+        return self.until(step, 30, f"host change {statuses}")
+
     def flags(self, **kw):
         self.http.post("/_flags", json=kw)
 
@@ -106,7 +133,7 @@ class World:
             if found:
                 return found
             time.sleep(0.03)
-        rows = self.store.all("SELECT id,status,stage,error,checkpoint FROM tasks")
+        rows = self.store.all("SELECT id,status,stage,error,checkpoint FROM tasks") + self.store.all("SELECT * FROM host_actions")
         raise AssertionError(f"timed out {message}: {rows} {[e['message'] for e in self.store.all('SELECT message FROM task_events ORDER BY id')]}")
 
     def reach(self, task_id, *statuses, seconds=30):

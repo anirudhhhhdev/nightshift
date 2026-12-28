@@ -52,7 +52,8 @@ def test_every_control_refuses_strangers_viewers_and_forged_requests(world, web,
     project = world.project()
     world.store.add_task(project, "t", "d", hold=True)
     before = world.store.all("SELECT status FROM tasks")
-    fields = {"repo": "a/b", "project_id": project, "title": "abc", "description": "abc", "amount": "1", "username": "zz", "password": PASSWORD, "role": "owner"}
+    fields = {"repo": "a/b", "project_id": project, "title": "abc", "description": "abc", "amount": "1", "username": "zz", "password": PASSWORD, "role": "owner",
+              "host": "render", "operation": "deploy", "kind": "postgresql", "connection": "postgresql://x"}
     public = {"/setup", "/login", "/logout", "/github/webhook"}
     checked = 0
     for route in web().app.routes:
@@ -67,6 +68,7 @@ def test_every_control_refuses_strangers_viewers_and_forged_requests(world, web,
         checked += 1
     assert checked >= 10
     assert world.store.all("SELECT status FROM tasks") == before
+    assert not world.store.all("SELECT 1 AS x FROM host_actions") and not world.store.all("SELECT 1 AS x FROM project_databases")
 
 
 def test_pages_need_a_login(web, owner):
@@ -192,3 +194,62 @@ def test_webhook_needs_a_valid_signature(world, web):
 
 def test_github_reply_must_belong_to_this_browser(owner):
     assert owner.get("/github/created?code=abcdefghij&state=forged").status_code == 403
+
+
+# deployments, database and alerts
+def test_deployment_controls(world, owner):
+    pid, first = world.hosted("render")
+    page = owner.get(f"/projects/{pid}").text
+    assert "Deploy now" in page and first[:7] in page and "Go back to" not in page
+    path = f"/projects/{pid}/deployments"
+    assert owner.do(path, host="vercel", operation="deploy").status_code == 400  # not connected
+    assert owner.do(path, host="render", operation="set_env", name="BAD NAME", value="x").status_code == 400
+    assert owner.do(path, host="render", operation="rollback", target="dep-guess").status_code == 409
+    assert owner.do(path, host="render", operation="set_env", name="API_KEY", value="s3cret-value").status_code == 303
+    assert owner.do(path, host="render", operation="deploy").status_code == 409  # one at a time
+    assert "s3cret" not in owner.get(f"/projects/{pid}").text + owner.get("/logs").text + owner.get("/").text
+    world.settle(world.store.one("SELECT id FROM host_actions")["id"], "done")
+    assert "Live." in owner.get(f"/projects/{pid}").text
+
+
+def test_viewer_sees_deployments_but_no_controls(world, owner, viewer):
+    pid, _ = world.hosted("render")
+    page = viewer.get(f"/projects/{pid}").text
+    assert "Render" in page and "Deploy now" not in page and "Connect a database" not in page
+
+
+def test_waiting_change_is_answered_on_the_dashboard(world, owner):
+    pid, _ = world.hosted("render")
+    ids = [world.store.ask_host(pid, "render", "deploy", f"Deploy {n}")["id"] for n in ("one", "two")]
+    assert "Deploy one" in owner.get("/").text
+    assert owner.do(f"/deployments/{ids[0]}/reject").status_code == 303
+    assert owner.do(f"/deployments/{ids[0]}/approve").status_code == 409  # a refusal is final
+    assert owner.do(f"/deployments/{ids[1]}/approve").status_code == 303
+    assert world.settle(ids[1], "done")["decided_by"] == "me"
+    assert world.store.one("SELECT status FROM host_actions WHERE id=%s", ids[0])["status"] == "rejected"
+
+
+def test_database_connection_is_kept_secret(world, owner):
+    pid = world.project()
+    url = world.config.database_url.replace(":test@", ":hunter2-hunter2@")
+    assert owner.do(f"/projects/{pid}/database", kind="postgresql", connection="http://nope").status_code == 400
+    assert owner.do(f"/projects/{pid}/database", kind="postgresql", connection=url).status_code == 303
+    world.operations.check_databases()
+    page = owner.get(f"/projects/{pid}").text
+    assert "not working" in page and "hunter2" not in page + owner.get("/logs").text + owner.get("/settings").text
+    assert "hunter2" not in str(world.store.all("SELECT * FROM credentials"))
+    owner.do(f"/projects/{pid}/database/forget")
+    assert not world.store.credential(f"database:{pid}")
+
+
+def test_alert_setting_and_issue_webhook(world, web, owner):
+    owner.do("/settings/alerts")
+    assert world.store.get("milestone_alerts") is False
+    owner.do("/settings/alerts", milestones="true")
+    assert world.store.get("milestone_alerts") is True
+    world.project()
+    world.store.run("UPDATE projects SET next_watch_at=now()+interval '1 hour'")
+    body = json.dumps({"repository": {"full_name": "acme/shop"}}).encode()
+    sign = "sha256=" + hmac.new(b"hook", body, hashlib.sha256).hexdigest()
+    assert web().post("/github/webhook", content=body, headers={"x-hub-signature-256": sign, "x-github-event": "issues"}).status_code == 200
+    assert world.store.one("SELECT next_watch_at <= now() AS due FROM projects")["due"]

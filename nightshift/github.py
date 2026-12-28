@@ -1,5 +1,6 @@
 """GitHub through a dedicated GitHub App. Tokens last an hour, cover one repository, and carry only the rights needed."""
 import base64
+import datetime as dt
 import json
 import os
 import subprocess
@@ -14,7 +15,8 @@ from .errors import Blocked, Permanent, Transient
 
 READ = {"contents": "read", "metadata": "read"}
 WRITE = {"contents": "write", "pull_requests": "write", "checks": "read", "statuses": "read", "actions": "read", "metadata": "read"}
-MANIFEST_EVENTS = ["check_suite", "pull_request", "push"]
+WATCH = {"issues": "read", "metadata": "read"}
+MANIFEST_EVENTS = ["check_suite", "issues", "pull_request", "push"]
 
 
 def manifest(public_url):
@@ -25,7 +27,7 @@ def manifest(public_url):
         "redirect_url": f"{public_url}/github/created",
         "setup_url": f"{public_url}/settings",
         "hook_attributes": {"url": f"{public_url}/github/webhook", "active": public_url.startswith("https://")},
-        "default_permissions": WRITE,
+        "default_permissions": WRITE | WATCH,
         "default_events": MANIFEST_EVENTS,
     }
 
@@ -66,7 +68,7 @@ class GitHub:
         return jwt.encode({"iat": now - 60, "exp": now + 540, "iss": str(app["id"])}, app["pem"], algorithm="RS256")
 
     def token(self, repo, permissions):
-        key = (repo, permissions["contents"])
+        key = (repo, *sorted(permissions.items()))
         cached = self._tokens.get(key)
         if cached and cached[1] > time.time() + 900:
             return cached[0]
@@ -97,6 +99,11 @@ class GitHub:
             if getattr(e, "status", 0) == 404:
                 return None
             raise
+
+    def new_issues(self, repo, since):
+        """Open issues created after a moment, oldest first."""
+        found = self._request("GET", f"/repos/{repo}/issues", self.token(repo, WATCH), params={"state": "open", "sort": "created", "direction": "desc", "per_page": 50})
+        return [i for i in reversed(found) if "pull_request" not in i and dt.datetime.fromisoformat(i["created_at"]) > since]
 
     # pushing
     def _git(self, *args, cwd=None, token=None):

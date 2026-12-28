@@ -12,7 +12,7 @@
 </section>
 {% if user.role == "owner" %}<section class="controls" aria-label="Controls">
 {% if paused %}{{ post("/agent/resume", "Resume agent", "primary") }}{% else %}{{ post("/agent/pause", "Pause agent") }}{% endif %} {{ post("/agent/restart", "Restart worker") }}</section>{% endif %}
-{% if approvals %}<section><h2>Waiting for your answer</h2>{% for a in approvals %}{{ approval(a) }}{% endfor %}</section>{% endif %}
+{% if approvals or changes %}<section><h2>Waiting for your answer</h2>{% for a in changes %}{{ change(a) }}{% endfor %}{% for a in approvals %}{{ approval(a) }}{% endfor %}</section>{% endif %}
 <section><h2>Tasks</h2>
 {% if tasks %}<div class="scroll"><table><thead><tr><th>Task</th><th>Project</th><th>Status</th><th>Stage</th><th>Progress</th></tr></thead><tbody>
 {% for t in tasks %}<tr><td><a href="/tasks/{{ t.id }}">#{{ t.id }} {{ t.title }}</a></td><td>{{ t.project }}</td><td>{{ badge(t.status) }}</td><td>{{ t.stage|lower }}</td><td>{{ t.progress }}%</td></tr>{% endfor %}</tbody></table></div>

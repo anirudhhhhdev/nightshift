@@ -18,10 +18,10 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import notify
+from . import databases, notify
 from .errors import Blocked, Permanent, Transient
 from .github import GitHub, manifest
-from .hosts import Hosts
+from .hosts import NAMES, Hosts
 
 HERE = pathlib.Path(__file__).parent
 COOKIE, DAYS = "nightshift_session", 7
@@ -193,9 +193,13 @@ def create_app(config, store, watch=True):
         if cached and cached[0] > time.time():
             return cached[1]
         try:
-            found = [d for d in (hosts.render(project["render_service_id"]), hosts.vercel(project["vercel_project_id"])) if d]
+            found = []
+            for h in hosts.connected(project):
+                live, before = hosts.versions(project, h)
+                newest = next(iter(hosts.deploys(project, h)), None)
+                found.append({"key": h, "host": NAMES[h], "raw": newest["raw"] if newest else "never deployed", "live": live, "before": before})
         except Transient as e:
-            found = [{"host": "Host", "raw": str(e), "state": "unknown"}]
+            found = [{"key": None, "host": "Host", "raw": str(e), "live": None, "before": None}]
         host_cache[project["id"]] = (time.time() + 60, found)
         return found
 
@@ -234,6 +238,7 @@ def create_app(config, store, watch=True):
             request, "home.html", user, worker=worker_state(), projects=projects, tasks=tasks, use=use, money=money(), needs=missing(), paused=store.get("agent_paused"),
             queued=store.one("SELECT count(*) AS n FROM tasks WHERE status='QUEUED'")["n"],
             running=store.one("SELECT t.*, p.name AS project FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.status IN ('RUNNING','RECOVERING') ORDER BY t.lease_expires_at DESC NULLS LAST LIMIT 1"),
+            changes=store.all("SELECT a.*, p.name AS project FROM host_actions a JOIN projects p ON p.id=a.project_id WHERE a.status='waiting' ORDER BY a.id"),
             approvals=store.all("SELECT a.*, t.title FROM approvals a JOIN tasks t ON t.id=a.task_id WHERE a.status='pending' ORDER BY a.id"),
         )  # fmt: skip
 
@@ -243,6 +248,8 @@ def create_app(config, store, watch=True):
         return show(
             request, "project.html", user, project=project, deploys=deploys(project), memory=store.memory(project_id, 200),
             tasks=store.all("SELECT * FROM tasks WHERE project_id=%s ORDER BY id DESC LIMIT 100", project_id),
+            changes=store.all("SELECT * FROM host_actions WHERE project_id=%s ORDER BY id DESC LIMIT 15", project_id),
+            database=store.one("SELECT * FROM project_databases WHERE project_id=%s", project_id), kinds=databases.KINDS,
             schedules=store.all("SELECT * FROM schedules WHERE project_id=%s ORDER BY id", project_id),
         )  # fmt: skip
 
@@ -280,7 +287,7 @@ def create_app(config, store, watch=True):
         state = hmac.new(config.app_secret.encode(), user["csrf"].encode(), "sha256").hexdigest()
         return show(
             request, "settings.html", user, configured=configured, slug=slug, money=money(), model=config.model, effort=config.effort, github_web=config.github_web_url,
-            state=state, manifest=json.dumps(manifest(config.public_url)), users=store.all("SELECT id, username, role FROM users ORDER BY id"),
+            milestones=store.get("milestone_alerts"), state=state, manifest=json.dumps(manifest(config.public_url)), users=store.all("SELECT id, username, role FROM users ORDER BY id"),
         )  # fmt: skip
 
     # controls
@@ -302,7 +309,7 @@ def create_app(config, store, watch=True):
     @app.post("/projects")
     def add_project(repo: str = Form(max_length=200), name: str = Form("", max_length=100), goal: str = Form("", max_length=5000), health_urls: str = Form("", max_length=1000),
                     render_service_id: str = Form("", max_length=60), vercel_project_id: str = Form("", max_length=60), env_var_names: str = Form("", max_length=1000),
-                    database_kind: str = Form("", max_length=60), auto_merge: bool = Form(False), user=Depends(owner)):  # fmt: skip
+                    auto_merge: bool = Form(False), watch_github: bool = Form(False), auto_start: bool = Form(False), user=Depends(owner)):  # fmt: skip
         repo = repo.strip().removeprefix("https://github.com/").removesuffix(".git").strip("/")
         if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", repo):
             raise HTTPException(400, "Write the repository as owner/name")
@@ -310,13 +317,84 @@ def create_app(config, store, watch=True):
         if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", n) for n in names):
             raise HTTPException(400, "Enter only the names of environment variables, never their values")
         row = store.one(
-            """INSERT INTO projects(name,repo,goal,health_urls,render_service_id,vercel_project_id,env_var_names,database_kind,auto_merge) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            """INSERT INTO projects(name,repo,goal,health_urls,render_service_id,vercel_project_id,env_var_names,auto_merge,watch_github,auto_start) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                ON CONFLICT (repo) DO UPDATE SET name=excluded.name, goal=excluded.goal, health_urls=excluded.health_urls, render_service_id=excluded.render_service_id,
-                 vercel_project_id=excluded.vercel_project_id, env_var_names=excluded.env_var_names, database_kind=excluded.database_kind, auto_merge=excluded.auto_merge RETURNING id""",
-            name.strip() or repo.split("/")[1], repo, goal, [public_url(u) for u in health_urls.split()], render_service_id.strip() or None, vercel_project_id.strip() or None, names, database_kind or None, auto_merge,
+                 vercel_project_id=excluded.vercel_project_id, env_var_names=excluded.env_var_names, auto_merge=excluded.auto_merge, auto_start=excluded.auto_start,
+                 watch_since=CASE WHEN excluded.watch_github AND NOT projects.watch_github THEN now() ELSE projects.watch_since END, watch_github=excluded.watch_github RETURNING id""",
+            name.strip() or repo.split("/")[1], repo, goal, [public_url(u) for u in health_urls.split()], render_service_id.strip() or None, vercel_project_id.strip() or None, names, auto_merge, watch_github, auto_start,
         )  # fmt: skip
+        host_cache.pop(row["id"], None)
         store.audit(user["username"], "saved project", repo)
         return back(f"/projects/{row['id']}")
+
+    @app.post("/projects/{project_id}/deployments")
+    def change_host(project_id: int, host: str = Form(pattern="^(render|vercel)$"), operation: str = Form(pattern="^(deploy|rollback|set_env)$"), target: str = Form("", max_length=100),
+                    name: str = Form("", max_length=64), value: str = Form("", max_length=20000), user=Depends(owner)):  # fmt: skip
+        """The owner asks for it here, so it needs no second approval."""
+        project = store.project(project_id) or missing_page()
+        if host not in hosts.connected(project):
+            raise HTTPException(400, f"{NAMES[host]} is not connected to this project")
+        params, summary = {}, f"Deploy the newest {project['default_branch']} to {NAMES[host]}"
+        if operation == "set_env":
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name) or not value.strip():
+                raise HTTPException(400, "Give the setting a name made of letters, digits and _, and a value")
+            params, summary = {"name": name}, f"Set {name} on {NAMES[host]} and deploy the same version again"
+        elif operation == "rollback":
+            try:
+                live, before = hosts.versions(project, host)
+            except Transient as e:
+                raise HTTPException(502, f"{e}. Try again in a minute.") from e
+            if not before or before["id"] != target:
+                raise HTTPException(409, "The versions have changed since this page was loaded. Reload it and look again.")
+            params, summary = {"from": live["id"], "target": target}, f"Put {NAMES[host]} back from {(live['sha'] or live['id'])[:7]} to {(before['sha'] or before['id'])[:7]}"
+        if store.one("SELECT 1 AS x FROM host_actions WHERE project_id=%s AND host=%s AND status IN ('approved','running','following')", project_id, host):
+            raise HTTPException(409, f"Another change on {NAMES[host]} is still running. Wait until it is done.")
+        store.ask_host(project_id, host, operation, summary, approved=True, by=user["username"], params=params, secret=value if operation == "set_env" else None)
+        host_cache.pop(project_id, None)
+        store.audit(user["username"], summary, project["name"])
+        return back(f"/projects/{project_id}")
+
+    @app.post("/deployments/{action_id}/{decision}")
+    def decide_change(action_id: int, decision: str, user=Depends(owner)):
+        if decision not in ("approve", "reject"):
+            missing_page()
+        row = store.one(
+            "UPDATE host_actions SET status=%s, decided_by=%s, next_check_at=now(), finished_at=CASE WHEN %s THEN NULL ELSE now() END WHERE id=%s AND status='waiting' RETURNING summary, task_id",
+            "approved" if decision == "approve" else "rejected", user["username"], decision == "approve", action_id,
+        )  # fmt: skip
+        if not row:
+            raise HTTPException(409, "This was already answered")
+        store.audit(user["username"], f"{decision} change", row["summary"])
+        return back("/")
+
+    @app.post("/projects/{project_id}/database")
+    def save_database(project_id: int, kind: str = Form(max_length=20), connection: str = Form(max_length=20000), key: str = Form("", max_length=5000), user=Depends(owner)):
+        project = store.project(project_id) or missing_page()
+        try:
+            saved = databases.clean(kind, connection, key)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        store.put_credential(f"database:{project_id}", json.dumps(saved))
+        store.run(
+            """INSERT INTO project_databases(project_id,kind) VALUES (%s,%s) ON CONFLICT (project_id)
+               DO UPDATE SET kind=excluded.kind, status='new', detail='', failures=0, checked_at=NULL, next_check_at=now()""",
+            project_id, kind,
+        )  # fmt: skip
+        store.run("UPDATE projects SET database_kind=%s WHERE id=%s", databases.KINDS[kind], project_id)
+        store.audit(user["username"], "connected database", project["name"])
+        return back(f"/projects/{project_id}")
+
+    @app.post("/projects/{project_id}/database/{action}")
+    def database_action(project_id: int, action: str, user=Depends(owner)):
+        if action == "check":
+            store.run("UPDATE project_databases SET next_check_at=now() WHERE project_id=%s", project_id)
+        elif action == "forget":
+            store.run("DELETE FROM project_databases WHERE project_id=%s", project_id)
+            store.run("DELETE FROM credentials WHERE name=%s", f"database:{project_id}")
+        else:
+            missing_page()
+        store.audit(user["username"], f"{action} database connection", project_id)
+        return back(f"/projects/{project_id}")
 
     @app.post("/projects/{project_id}/{action}")
     def project_action(project_id: int, action: str, user=Depends(owner)):
@@ -398,6 +476,12 @@ def create_app(config, store, watch=True):
         store.audit(user["username"], "set monthly budget", amount)
         return back("/settings")
 
+    @app.post("/settings/alerts")
+    def set_alerts(milestones: bool = Form(False), user=Depends(owner)):
+        store.set("milestone_alerts", milestones)
+        store.audit(user["username"], "turned milestone alerts " + ("on" if milestones else "off"))
+        return back("/settings")
+
     @app.post("/settings/users")
     def add_user(username: str = Form(min_length=2, max_length=60), password: str = Form(max_length=200), role: str = Form(pattern="^(owner|viewer)$"), user=Depends(owner)):
         row = store.one("INSERT INTO users(username,password_hash,role) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id", username.strip(), new_password(password), role)
@@ -442,6 +526,8 @@ def create_app(config, store, watch=True):
             return JSONResponse({"error": "bad signature"}, 401)
         repo = (json.loads(body).get("repository") or {}).get("full_name", "")
         store.run("UPDATE tasks t SET next_check_at=now() FROM projects p WHERE p.id=t.project_id AND p.repo=%s AND t.status='RUNNING' AND t.stage IN ('CI','DEPLOY') AND t.retry_count=0", repo)
+        if request.headers.get("x-github-event") in ("issues", "check_suite", "push"):
+            store.run("UPDATE projects SET next_watch_at=now() WHERE repo=%s", repo)
         return {"ok": True}
 
     return app

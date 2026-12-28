@@ -150,3 +150,40 @@ CREATE TABLE IF NOT EXISTS notifications (
   id bigserial PRIMARY KEY, dedupe_key text NOT NULL UNIQUE, kind text NOT NULL, message text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(), sent_at timestamptz, attempts int NOT NULL DEFAULT 0
 );
+
+-- What Nightshift does on Render and Vercel. A new setting's value is encrypted in `secret` and erased once it is applied.
+CREATE TABLE IF NOT EXISTS host_actions (
+  id bigserial PRIMARY KEY,
+  project_id bigint NOT NULL REFERENCES projects(id),
+  task_id bigint REFERENCES tasks(id),
+  host text NOT NULL CHECK (host IN ('render','vercel')),
+  operation text NOT NULL CHECK (operation IN ('deploy','rollback','set_env')),
+  summary text NOT NULL,
+  reason text NOT NULL DEFAULT '',
+  params jsonb NOT NULL DEFAULT '{}',
+  secret text,
+  status text NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting','approved','running','following','done','failed','rejected')),
+  external_id text,
+  result text,
+  attempts int NOT NULL DEFAULT 0,
+  dedupe_key text UNIQUE,
+  requested_by text NOT NULL,
+  decided_by text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  started_at timestamptz,
+  finished_at timestamptz,
+  next_check_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS project_databases (
+  project_id bigint PRIMARY KEY REFERENCES projects(id),
+  kind text NOT NULL CHECK (kind IN ('postgresql','mongodb','supabase','firebase')),
+  status text NOT NULL DEFAULT 'new' CHECK (status IN ('new','ok','failing')),
+  detail text NOT NULL DEFAULT '',
+  failures int NOT NULL DEFAULT 0,
+  checked_at timestamptz,
+  next_check_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS watch_github boolean NOT NULL DEFAULT true;
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS auto_start boolean NOT NULL DEFAULT false;
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS watch_since timestamptz NOT NULL DEFAULT now();
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS next_watch_at timestamptz NOT NULL DEFAULT now();

@@ -9,7 +9,9 @@
 | Persistent task queue | `tasks` table, `CLAIM` in `store.py` |
 | Project memory | `project_memory` table, and notes the agent keeps in each repository |
 | GitHub integration | `github.py`, a GitHub App |
-| Deployment manager | `hosts.py`, and the deploy stage in `worker.py` |
+| Deployment manager | `hosts.py`, `operations.py`, the `host_actions` table, and the deploy stage in `worker.py` |
+| Database checks | `databases.py` and the `project_databases` table |
+| Watching GitHub | `operations.py`, sped up by the webhook in `web.py` |
 | Recovery engine | leases, `Store.once`, `reconcile`, `recovery_log` table |
 | Monitoring and notifications | `workers` and `notifications` tables, `notify.py`, `/healthz` |
 | Approvals | `approvals` table, `risk.py` |
@@ -26,7 +28,17 @@ The Agent SDK runs inside our own server. Its documentation suggests 1 GB of mem
 3. **Publish**: collect the commits as a git bundle, check that history was not rewritten, scan every commit for secrets, push to the task's branch and open a pull request.
 4. **CI**: wait for the checks. A failure goes back to the same agent with the log, at most three times.
 5. **Merge**: ask the owner where needed, then merge exactly the commit that was checked.
-6. **Deploy**: follow Render and Vercel, then open the production addresses. A failure creates one repair task, never a chain of them.
+6. **Deploy**: follow Render and Vercel, then open the production addresses. A failure creates one repair task, never a chain of them. If the new version is live but broken, the owner is also offered a rollback.
+
+## Beside the queue
+
+`operations.py` runs in its own thread, so a slow host never holds up a task.
+
+- **Changes on Render and Vercel** are rows in `host_actions`. The owner's buttons approve themselves; anything the worker suggests waits for an answer. After a crash the worker looks for the deploy before it asks for one again. A rollback is dropped if another version went live in the meantime.
+- **After a rollback** both hosts may stop publishing new versions by themselves. Nightshift then starts (Render) or promotes (Vercel) the next merged version itself.
+- **A new setting** is encrypted, sent to the host, erased here, and the version that was live is deployed again with it.
+- **Databases** are asked one read-only question every 30 minutes. Two failures in a row raise one alarm.
+- **GitHub** is looked at every 5 minutes for new issues and for failed checks on the main branch, at most five new tasks each time.
 
 ## Rules that hold with any number of workers
 
@@ -38,6 +50,12 @@ The Agent SDK runs inside our own server. Its documentation suggests 1 GB of mem
 
 ## Limits worth knowing
 
+- It does not create new Render or Vercel projects, change plans, or touch domains.
+- A Render API key and a Vercel token can reach everything in their account. Nightshift only uses the service and project IDs you give it.
+- Rolling back a site does not undo changes to its database. Free plans allow only recent versions.
+- On GitHub it watches the main branch and issues, not other people's branches or pull requests.
+- The Supabase check by address shows that the service answers, not that the tables are fine. A PostgreSQL connection string checks more.
+- MongoDB Atlas must allow the server under Network Access.
 - The agent does not connect to production databases. Migrations travel through the repository like any other change.
 - The GitHub App has no right to change workflow files, so GitHub refuses pushes that touch `.github/workflows`.
 - Restarting the worker from the dashboard needs a host that starts it again. Render does.

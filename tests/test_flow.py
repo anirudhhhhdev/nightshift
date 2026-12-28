@@ -16,7 +16,7 @@ def test_task_goes_from_queue_to_merged(world):
     assert done["status"] == "COMPLETED" and done["progress"] == 100 and done["completed_at"]
     assert "change-1.txt" in git(world, "ls-tree", "--name-only", "main")
     assert world.store.month_spent() == 37
-    assert notes(world) == ["project_started", "deployment_succeeded", "project_finished"]
+    assert notes(world) == ["project_started", "milestone", "milestone", "deployment_succeeded", "project_finished"]
     assert {m["kind"] for m in world.store.memory(done["project_id"])} >= {"build", "completed_feature", "test_result"}
     session = next(c[1] for c in world.state["calls"] if c[0] == "session")
     assert session["budget"] == {"type": "limit", "max_list_cost": {"amount": "200", "currency": "USD"}}
